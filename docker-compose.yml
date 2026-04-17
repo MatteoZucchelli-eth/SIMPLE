@@ -60,7 +60,12 @@ services:
   eval:
     <<: *isaac-sim
     entrypoint: ["uv", "run", "--no-sync", "eval"]
-    command: [] 
+    command: []
+
+  eval-decoupled-wbc:
+    <<: *isaac-sim
+    entrypoint: ["uv", "run", "--no-sync", "eval-decoupled-wbc"]
+    command: []
 
   gpu-test:
     image: simple:${DATE:-latest}

@@ -25,7 +25,7 @@ ENV CUDA_HOME=/usr/local/cuda-${CUDA_VERSION}
 # strings /usr/lib/x86_64-linux-gnu/libstdc++.so.6 | grep 3.4.32
 RUN apt-get update && apt-get install -y --no-install-recommends \
     gnupg dirmngr \
-    git curl wget vim ca-certificates build-essential ninja-build libgmp-dev libgmp10 ffmpeg \
+    git curl wget vim ca-certificates build-essential ninja-build cmake pybind11-dev libgmp-dev libgmp10 ffmpeg \
     python3 python3-pip python3-dev software-properties-common \
     && echo "deb http://ppa.launchpad.net/ubuntu-toolchain-r/test/ubuntu $(lsb_release -cs) main" > /etc/apt/sources.list.d/ubuntu-toolchain-r-test.list \
     && apt-key adv --keyserver keyserver.ubuntu.com --recv-keys 1E9377A2BA9EF27F \
@@ -40,6 +40,13 @@ WORKDIR /workspace
 
 ENV TORCH_CUDA_ARCH_LIST=${TORCH_CUDA_ARCH_LIST:-"8.0+PTX"}
 ENV TZ=${TIMEZONE:-UTC}
+# Point cmake find_package(pybind11) to the system install from pybind11-dev
+ENV pybind11_DIR=/usr/share/cmake/pybind11
+
+# Make the NVIDIA container runtime inject driver libs into every RUN step
+# (required for GPU builds with rootless Docker + nvidia default-runtime)
+ENV NVIDIA_VISIBLE_DEVICES=all
+ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility
 
 # --- Install uv globally ---
 RUN wget -q https://astral.sh/uv/install.sh && \
@@ -58,6 +65,11 @@ WORKDIR /workspace/SIMPLE
 COPY pyproject.toml uv.lock ./
 COPY third_party/curobo third_party/curobo
 COPY third_party/openpi-client third_party/openpi-client
+COPY third_party/gear_sonic third_party/gear_sonic
+COPY third_party/unitree_sdk2_python third_party/unitree_sdk2_python
+COPY third_party/XRoboToolkit-PC-Service-Pybind_X86_and_ARM64 third_party/XRoboToolkit-PC-Service-Pybind_X86_and_ARM64
+COPY third_party/decoupled_wbc third_party/decoupled_wbc
+
 
 # --- Install dependencies (cached) ---
 ENV UV_HTTP_TIMEOUT=1800
@@ -66,11 +78,25 @@ ENV SETUPTOOLS_SCM_PRETEND_VERSION=0.7.7
 ENV OMNI_KIT_ACCEPT_EULA=Y
 
 RUN --mount=type=cache,target=/workspace/.uv-cache \
-    GIT_LFS_SKIP_SMUDGE=1 uv sync --group rlds --group lerobot --group isaacsim --index-strategy unsafe-best-match && \
+    GIT_LFS_SKIP_SMUDGE=1 uv sync --group rlds --group lerobot --group isaacsim-hotfix --group sonic --index-strategy unsafe-best-match && \
     rm -rf /tmp/* /var/tmp/*
 
 # --- Copy install script (separate from cuRobo files) ---
-COPY scripts/install_curobo.sh scripts/
+COPY scripts scripts/
+
+# --- Provide CUDA driver stubs so install_curobo.sh runtime checks pass during BuildKit builds ---
+# BuildKit's internal executor does not inject host NVIDIA driver libs even with default-runtime=nvidia.
+# We symlink the CUDA toolkit stub so libcuda.so.1 resolves, and create minimal JSON files for the
+# Vulkan ICD and EGL vendor checks. Real driver libs are injected at container runtime as normal.
+RUN mkdir -p /usr/lib/x86_64-linux-gnu \
+             /run/opengl-driver/share/vulkan/icd.d \
+             /run/opengl-driver/share/glvnd/egl_vendor.d && \
+    ln -sf "${CUDA_HOME}/lib64/stubs/libcuda.so" \
+           /usr/lib/x86_64-linux-gnu/libcuda.so.1 && \
+    printf '{"file_format_version":"1.0.0","ICD":{"library_path":"libGLX_nvidia.so.0","api_version":"1.3.0"}}\n' \
+           > /run/opengl-driver/share/vulkan/icd.d/nvidia_icd.x86_64.json && \
+    printf '{"file_format_version":"1.0.0","ICD":{"library_path":"libEGL_nvidia.so.0"}}\n' \
+           > /run/opengl-driver/share/glvnd/egl_vendor.d/10_nvidia.json
 
 # --- Fix curobo + warp-lang installations (with cache for smaller image) ---
 RUN --mount=type=cache,target=/workspace/.uv-cache \
